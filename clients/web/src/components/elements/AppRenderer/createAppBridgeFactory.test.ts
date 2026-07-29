@@ -133,13 +133,17 @@ describe("createAppBridgeFactory", () => {
       const factory = createAppBridgeFactory({
         getClient: () => fakeClient,
         readResource: vi.fn().mockResolvedValue(uiResource("<h1>hi</h1>")),
+        enableElicitation: true,
       });
       await factory(makeIframe(), tool);
       expect(bridgeInstances).toHaveLength(1);
       const bridge = bridgeInstances[0];
       expect(bridge.ctorArgs[0]).toBe(fakeClient);
       expect(bridge.ctorArgs[1]).toMatchObject({ name: "MCP Inspector" });
-      expect(bridge.ctorArgs[2]).toMatchObject({ serverTools: {} });
+      expect(bridge.ctorArgs[2]).toMatchObject({
+        serverTools: {},
+        elicitation: {},
+      });
       // hostContext is the full snapshot: theme (from the DOM attribute),
       // the inline display mode, and the host's available display modes.
       // styles/containerDimensions are omitted for the bare test iframe.
@@ -154,6 +158,16 @@ describe("createAppBridgeFactory", () => {
     } finally {
       document.documentElement.removeAttribute("data-mantine-color-scheme");
     }
+  });
+
+  it("does not advertise host elicitation for an ordinary Apps-screen bridge", async () => {
+    const factory = createAppBridgeFactory({
+      getClient: () => fakeClient,
+      readResource: vi.fn(),
+    });
+    await factory(makeIframe(), tool);
+
+    expect(bridgeInstances[0].ctorArgs[2]).not.toHaveProperty("elicitation");
   });
 
   it("on sandboxready, reads the UI resource, wraps the html with the per-app CSP, and echoes the approved sandbox config", async () => {

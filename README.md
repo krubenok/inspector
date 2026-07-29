@@ -59,6 +59,12 @@ Requires Node `>=22.19.0`.
 npm install     # root install; postinstall cascades into every client
 ```
 
+This reference branch pins `@modelcontextprotocol/ext-apps` to commit
+`89ab2bc` from
+[ext-apps#733](https://github.com/modelcontextprotocol/ext-apps/pull/733).
+No private package or registry credentials are required. Replace the GitHub
+dependency with the first published ext-apps release that includes that PR.
+
 - **Fresh clone:** run `npm install` at the repo root.
 - **After a pull that changes a client's dependencies:** re-run `npm install` at the root to re-sync every client.
 
@@ -131,6 +137,7 @@ Each config below is a ready-made server for exercising one feature by hand. Loa
 | Config                                    | Demonstrates                                       | Issue                                                                  |
 | ----------------------------------------- | -------------------------------------------------- | ---------------------------------------------------------------------- |
 | `modern-mrtr-http.json`                   | A single MRTR round-trip                           | —                                                                      |
+| `modern-app-elicitation-http.json`        | Generic app-rendered MRTR confirmation             | [#1854](https://github.com/modelcontextprotocol/inspector/issues/1854) |
 | `mrtr-showcase-http.json`                 | Every MRTR preset in one server                    | —                                                                      |
 | `modern-network-http.json`                | Network tab: `Mcp-*` headers + error taxonomy      | [#1628](https://github.com/modelcontextprotocol/inspector/issues/1628) |
 | `xmcpheader-modern-http.json`             | Tools tab: `x-mcp-header` mirroring and exclusions | [#1632](https://github.com/modelcontextprotocol/inspector/issues/1632) |
@@ -158,6 +165,68 @@ The Inspector drives MRTR manually (`inputRequired: { autoFulfill: false }`), so
 | `mrtr_loop`     | Never completes → trips the `MRTR_MAX_ROUNDS` bound                            |
 
 > The legacy `collect_elicitation` preset calls `server.elicitInput`, which errors on the 2026-07-28 leg — server→client requests aren't allowed there. MRTR is the modern replacement.
+
+#### Generic app-rendered elicitation experiment
+
+`modern-app-elicitation-http.json` is the smallest reusable, server-agnostic
+SEP-3118 test path. It combines:
+
+- `mrtr_app_confirm` — a modern tool whose first call returns `input_required`
+  with a complete native boolean schema, opaque `requestState`, and
+  `_meta.ui.resourceUri`.
+- `mcp_app_elicitation_demo` — a self-contained
+  `text/html;profile=mcp-app` resource that advertises top-level
+  `appCapabilities.elicitation` and renders **Accept**, **Decline**, and
+  **Cancel** actions.
+
+Start the fixture and Inspector in separate terminals:
+
+```bash
+cd clients/web
+npm run test-servers:build
+node ../../test-servers/build/server-composable.js \
+  --config ../../test-servers/configs/modern-app-elicitation-http.json
+
+# Repository root, after npm run build
+MCP_INSPECTOR_API_TOKEN=local-token MCP_AUTO_OPEN_ENABLED=false npm run web
+```
+
+In Inspector, add `http://localhost:3102/mcp`, set **Protocol Era** to
+**Modern (2026-07-28, sessionless)**, then disconnect and reconnect. Run
+`mrtr_confirm` from **Tools** with:
+
+```json
+{ "action": "publish demo" }
+```
+
+The App Elicitation modal should render the generic confirmation App. Choosing
+an action sends a standard elicitation result; the Inspector retries the same
+`tools/call` with unchanged arguments, a new JSON-RPC id, the echoed
+`requestState`, and `inputResponses.confirm`. **Accept** includes
+`content: { "confirm": true }`; **Decline** and **Cancel** send only their
+action. The final tool result prints the response received by the server.
+
+For protocol verification, the client capability envelope must include core
+`elicitation.form` and
+`extensions["io.modelcontextprotocol/ui"].elicitation`. The server must
+advertise the matching nested MCP Apps capability. No second extension is used.
+A legacy connection starts with `initialize`; modern requests carry the same
+capabilities in their request-scoped envelope.
+
+Interop is defined by the wire shapes, not by which package produced them:
+
+| Request / bridge shape | Expected behavior |
+| --- | --- |
+| Both peers advertise the nested MCP Apps `elicitation` capability, the client also advertises core `elicitation.form`, the request has a valid `_meta.ui.resourceUri`, and the app/host advertise `elicitation` during `ui/initialize` | Render the App and bridge the standard elicitation result. |
+| Either peer omits the nested MCP Apps elicitation capability | Use the complete native form. |
+| The request omits a valid absolute `ui://` resource URI | Use the complete native form. |
+| App-elicitation bridge missing either first-class App or host `elicitation` capability | Initialization or negotiation fails and the unchanged native form remains the fallback. |
+
+Resource selection, request forwarding, bridge negotiation, result validation,
+and fallback use only the standard elicitation request/result, the
+`2026-07-28` MRTR retry fields, and the existing MCP Apps extension. The Apps
+bridge still negotiates its own `2026-01-26` protocol version; that value is
+independent of the core MCP protocol revision.
 
 #### Network tab — standardized headers and error taxonomy
 

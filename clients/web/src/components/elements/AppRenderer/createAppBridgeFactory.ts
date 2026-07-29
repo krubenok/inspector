@@ -41,8 +41,9 @@ export const HOST_INFO: Implementation = {
  * Capabilities the inspector host offers a running MCP App. Constructed WITH an
  * MCP client (see {@link createAppBridgeFactory}), so the bridge auto-forwards
  * tools/resources/prompts to the view; we only declare the host-side features
- * we actually back: external links and file downloads (both handled below),
- * tool/resource list-change forwarding, and logging passthrough.
+ * we actually back for every App: external links and file downloads (both
+ * handled below), tool/resource list-change forwarding, and logging
+ * passthrough. App-elicitation sessions add `elicitation` per bridge below.
  */
 export const HOST_CAPABILITIES: McpUiHostCapabilities = {
   openLinks: {},
@@ -74,6 +75,8 @@ export interface AppBridgeFactoryDeps {
    * frame; the error is also always console.error'd.
    */
   onResourceError?: (err: Error) => void;
+  /** Advertise app-rendered elicitation support to this exact MCP App. */
+  enableElicitation?: boolean;
 }
 
 /** First text content block of a UI resource, plus its `_meta` (sandbox hints). */
@@ -211,7 +214,10 @@ export function createAppBridgeFactory(
     // Per-app copy so the approved-sandbox echo (set on sandboxready below)
     // never mutates the shared HOST_CAPABILITIES constant — each app may
     // declare its own csp/permissions.
-    const hostCapabilities: McpUiHostCapabilities = { ...HOST_CAPABILITIES };
+    const hostCapabilities: McpUiHostCapabilities = {
+      ...HOST_CAPABILITIES,
+      ...(deps.enableElicitation ? { elicitation: {} } : {}),
+    };
     // ext-apps' `AppBridge` peers on SDK v1's `Client`/`Implementation`; both
     // are runtime-compatible with v2's. Cast at this single construction
     // boundary. TODO: drop when ext-apps#702 ships a v2 peer release.
@@ -223,7 +229,6 @@ export function createAppBridgeFactory(
         hostContext: snapshotHostContext(iframe, HOST_AVAILABLE_DISPLAY_MODES),
       },
     );
-
     // The double-iframe proxy posts `sandboxready` once it can receive content.
     // Read the tool's UI resource and hand its HTML (plus any sandbox/permission
     // hints from the resource _meta) to the inner sandboxed iframe. A failure

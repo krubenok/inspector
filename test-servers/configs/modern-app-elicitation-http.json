@@ -1,0 +1,18 @@
+{
+  "serverInfo": {
+    "name": "composable-modern-app-elicitation",
+    "version": "1.0.0"
+  },
+  "extensions": {
+    "io.modelcontextprotocol/ui": {
+      "elicitation": {}
+    }
+  },
+  "tools": [{ "preset": "mrtr_app_confirm" }],
+  "resources": [{ "preset": "mcp_app_elicitation_demo" }],
+  "transport": {
+    "type": "streamable-http",
+    "port": 3102,
+    "modern": true
+  }
+}

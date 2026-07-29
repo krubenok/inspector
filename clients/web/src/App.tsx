@@ -160,6 +160,11 @@ import {
   PendingClientRequestModal,
   type PendingClientRequestContent,
 } from "./components/groups/PendingClientRequestModal/PendingClientRequestModal";
+import { AppElicitationModal } from "./components/groups/AppElicitationModal/AppElicitationModal";
+import {
+  WebAppElicitationHost,
+  type PendingAppElicitation,
+} from "./lib/appElicitationHost";
 import { buildExportFilename, downloadJsonFile } from "./lib/downloadFile";
 import { INSPECTOR_SERVERS_TAB } from "./utils/inspectorTabs";
 import { enrichProtocolEntries } from "./utils/correlateTransportErrors";
@@ -720,13 +725,35 @@ function App() {
   // next switch happens (or when the component unmounts).
   const [inspectorClient, setInspectorClient] =
     useState<InspectorClient | null>(null);
+  const appRendererRef = useRef<AppRendererHandle>(null);
+  const appsScreenBridgeActiveRef = useRef(false);
+  const [appElicitationHost] = useState(
+    () =>
+      new WebAppElicitationHost(
+        undefined,
+        () => !appsScreenBridgeActiveRef.current,
+      ),
+  );
+  const [pendingAppElicitations, setPendingAppElicitations] = useState<
+    readonly PendingAppElicitation[]
+  >([]);
+
+  useEffect(() => {
+    const update = () =>
+      setPendingAppElicitations([...appElicitationHost.getPending()]);
+    update();
+    appElicitationHost.addEventListener("change", update);
+    return () => {
+      appElicitationHost.removeEventListener("change", update);
+      appElicitationHost.clear("Inspector closed");
+    };
+  }, [appElicitationHost]);
 
   // MCP Apps runtime wiring. `sandboxUrl` is the inspector's sandbox-proxy page
   // (the trusted outer iframe); `appRendererRef` lets the app handlers push tool
   // input/result into the running app and tear it down. The bridge factory wraps
   // the active client's underlying SDK client so the running view can call the
   // server, and reads the tool's UI resource into the sandbox on handshake.
-  const appRendererRef = useRef<AppRendererHandle>(null);
   const configBaseUrl =
     typeof window !== "undefined" ? window.location.origin : "http://localhost";
   // One `GET /api/config` fetch recovers every static payload field the app
@@ -763,31 +790,54 @@ function App() {
       });
   }, [configBaseUrl]);
 
-  const sandboxBridgeFactory = useMemo(
-    () =>
-      createAppBridgeFactory({
-        getClient: () => inspectorClient?.getAppRendererClient() ?? null,
-        readResource: async (uri) => {
-          if (!inspectorClient) throw new Error("No MCP client connected.");
-          const invocation = await inspectorClient.readResource(uri);
-          return invocation.result;
-        },
-        // The bridge's sandboxready handler reads + posts the UI resource
-        // inside a detached async block; without this hook a 404 / malformed
-        // resource is console.error-only and the user stares at a blank
-        // frame. Surface it as a toast. The renderer separately drives
-        // `data-app-status` so an automated driver can time out on
-        // never-reaching-"ready" and read the toast.
-        onResourceError: (err) => {
-          notifications.show({
-            title: "App resource failed to load",
-            message: err.message,
-            color: "red",
-          });
-        },
-      }),
-    [inspectorClient],
-  );
+  const sandboxBridgeFactory = useMemo(() => {
+    const createBridge = createAppBridgeFactory({
+      getClient: () => inspectorClient?.getAppRendererClient() ?? null,
+      readResource: async (uri) => {
+        if (!inspectorClient) throw new Error("No MCP client connected.");
+        const invocation = await inspectorClient.readResource(uri);
+        return invocation.result;
+      },
+      // The bridge's sandboxready handler reads + posts the UI resource
+      // inside a detached async block; without this hook a 404 / malformed
+      // resource is console.error-only and the user stares at a blank
+      // frame. Surface it as a toast. The renderer separately drives
+      // `data-app-status` so an automated driver can time out on
+      // never-reaching-"ready" and read the toast.
+      onResourceError: (err) => {
+        notifications.show({
+          title: "App resource failed to load",
+          message: err.message,
+          color: "red",
+        });
+      },
+    });
+    return async (...args: Parameters<typeof createBridge>) => {
+      if (appElicitationHost.getPending().length > 0) {
+        throw new Error(
+          "An MCP App elicitation is already running on this connection",
+        );
+      }
+      appsScreenBridgeActiveRef.current = true;
+      let bridge: Awaited<ReturnType<typeof createBridge>>;
+      try {
+        bridge = await createBridge(...args);
+      } catch (error) {
+        appsScreenBridgeActiveRef.current = false;
+        throw error;
+      }
+      const closable = bridge as typeof bridge & { close(): Promise<void> };
+      const close = closable.close.bind(bridge);
+      closable.close = async () => {
+        try {
+          await close();
+        } finally {
+          appsScreenBridgeActiveRef.current = false;
+        }
+      };
+      return bridge;
+    };
+  }, [appElicitationHost, inspectorClient]);
 
   const [managedToolsState, setManagedToolsState] =
     useState<ManagedToolsState | null>(null);
@@ -1275,6 +1325,7 @@ function App() {
   useEffect(() => {
     if (!inspectorClient) return;
     const onDisconnect = () => {
+      appElicitationHost.clear("MCP connection disconnected");
       setActiveServerId(undefined);
       // Drop the open flag too — without this the modal would pop back the
       // next time `initializeResult` re-becomes truthy (e.g. reconnect).
@@ -1285,7 +1336,7 @@ function App() {
     return () => {
       inspectorClient.removeEventListener("disconnect", onDisconnect);
     };
-  }, [inspectorClient, resetSessionScopedUiState]);
+  }, [appElicitationHost, inspectorClient, resetSessionScopedUiState]);
 
   // Surface incoming `notifications/progress` as toasts so the user can watch a
   // long-running tool's progress while staying on the tool view — the v2
@@ -2320,6 +2371,7 @@ function App() {
               ...(activeCimdUrl && { clientMetadataUrl: activeCimdUrl }),
             }
           : undefined;
+      appElicitationHost.clear("Inspector switched MCP connections");
       const client = new InspectorClient(server.config, {
         environment,
         // The Tasks tab needs the receiver-task pipeline; the
@@ -2328,6 +2380,19 @@ function App() {
         // Sampling / elicitation are on by default; keep the parameterized
         // options off until the UI grows the surface to render them.
         elicit: { form: true, url: true },
+        appElicitation: {
+          host: appElicitationHost,
+          onError: (error) => {
+            const message =
+              error instanceof Error ? error.message : String(error);
+            notifications.show({
+              title: "MCP App elicitation fell back to the native form",
+              message,
+              color: "yellow",
+              autoClose: false,
+            });
+          },
+        },
         // Always advertise the roots capability (even with no configured
         // roots) so the server can issue roots/list and receive
         // roots/list_changed; the configured roots are the answer to
@@ -2429,6 +2494,7 @@ function App() {
       sessionStorageAdapter,
       onBeforeOAuthRedirect,
       clientConfig,
+      appElicitationHost,
     ],
   );
 
@@ -4614,6 +4680,10 @@ function App() {
         onSamplingRespond={onSamplingRespond}
         onSamplingReject={onSamplingReject}
         onElicitationRespond={onElicitationRespond}
+      />
+      <AppElicitationModal
+        request={pendingAppElicitations[0] ?? null}
+        sandboxPath={sandboxUrl}
       />
       <StepUpAuthModal
         opened={

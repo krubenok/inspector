@@ -435,6 +435,8 @@ export interface ResourceTemplateDefinition {
  */
 export interface ServerConfig {
   serverInfo: Implementation; // Server metadata (name, version, etc.) - required
+  /** Extension capabilities advertised by this fixture server. */
+  extensions?: Record<string, object>;
   tools?: (ToolDefinition | TaskToolDefinition)[]; // Tools to register (optional, empty array means no tools, but tools capability is still advertised)
   resources?: ResourceDefinition[]; // Resources to register (optional, empty array means no resources, but resources capability is still advertised)
   resourceTemplates?: ResourceTemplateDefinition[]; // Resource templates to register (optional, empty array means no templates, but resources capability is still advertised)
@@ -651,6 +653,10 @@ export function createMcpServer(config: ServerConfig): McpServer {
     };
     extensions?: Record<string, object>;
   } = {};
+
+  if (config.extensions) {
+    capabilities.extensions = { ...config.extensions };
+  }
 
   // The modern tasks extension (SEP-2663) needs the tools capability too (its
   // task-augmented tools list via `tools/list`), even when no `config.tools`

@@ -61,6 +61,7 @@ const okBridgeFactory: BridgeFactory = () =>
     sendHostContextChange: async () => {},
     addEventListener: () => {},
     removeEventListener: () => {},
+    _initializedReceived: false,
     teardownResource: async () => ({}),
     close: async () => {},
   }) as unknown as AppBridge;
@@ -90,6 +91,7 @@ function createEventBridgeFactory(): {
         (listeners[event] ??= []).push(handler);
       },
       removeEventListener: () => {},
+      _initializedReceived: false,
     } as unknown as AppBridge;
     bridges.push(bridge);
     return bridge;
@@ -97,8 +99,14 @@ function createEventBridgeFactory(): {
   return {
     factory,
     bridges,
-    emit: (event, payload) =>
-      (listeners[event] ?? []).forEach((h) => h(payload)),
+    emit: (event, payload) => {
+      if (event === "initialized") {
+        for (const bridge of bridges) {
+          Reflect.set(bridge, "_initializedReceived", true);
+        }
+      }
+      (listeners[event] ?? []).forEach((h) => h(payload));
+    },
   };
 }
 

@@ -39,6 +39,7 @@ function createMockBridge(): AppBridge {
     close: async () => {},
     addEventListener: () => {},
     removeEventListener: () => {},
+    _initializedReceived: false,
     // Partial mock: implements only the `AppBridge` members the screen
     // exercises; the double cast bridges the deliberately-incomplete shape.
   } as unknown as AppBridge;
@@ -201,6 +202,7 @@ export const EchoRunning: Story = {
     const bridgeFactory: BridgeFactory = useCallback(() => {
       let onInitialized: (() => void) | undefined;
       const bridge = {
+        _initializedReceived: false,
         addEventListener: (event: string, handler: () => void) => {
           if (event === "initialized") onInitialized = handler;
         },
@@ -229,7 +231,10 @@ export const EchoRunning: Story = {
       };
       // Simulate the view finishing initialization shortly after AppRenderer
       // registers its `initialized` listener; sendToolInput then flushes.
-      setTimeout(() => onInitialized?.(), 20);
+      setTimeout(() => {
+        bridge._initializedReceived = true;
+        onInitialized?.();
+      }, 20);
       // Partial mock (only the members this story drives); the double cast
       // bridges the deliberately-incomplete shape.
       return bridge as unknown as AppBridge;

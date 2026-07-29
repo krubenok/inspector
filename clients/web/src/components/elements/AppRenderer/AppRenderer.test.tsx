@@ -26,6 +26,8 @@ interface MockBridge {
   close: ReturnType<typeof vi.fn>;
   addEventListener: ReturnType<typeof vi.fn>;
   removeEventListener: ReturnType<typeof vi.fn>;
+  getAppCapabilities: ReturnType<typeof vi.fn>;
+  _initializedReceived: boolean;
   onrequestdisplaymode?: (params: {
     mode: "inline" | "fullscreen" | "pip";
   }) => Promise<{ mode: "inline" | "fullscreen" | "pip" }>;
@@ -39,7 +41,7 @@ interface MockBridge {
 
 function createMockBridge(): MockBridge {
   const listeners: Record<string, ((payload: unknown) => void)[]> = {};
-  return {
+  const bridge: MockBridge = {
     sendToolInput: vi.fn().mockResolvedValue(undefined),
     sendToolInputPartial: vi.fn().mockResolvedValue(undefined),
     sendToolResult: vi.fn().mockResolvedValue(undefined),
@@ -57,10 +59,18 @@ function createMockBridge(): MockBridge {
         );
       },
     ),
+    getAppCapabilities: vi.fn(() =>
+      bridge._initializedReceived ? {} : undefined,
+    ),
+    _initializedReceived: false,
     emit: (event: string, payload?: unknown) => {
+      if (event === "initialized") {
+        bridge._initializedReceived = true;
+      }
       (listeners[event] ?? []).forEach((h) => h(payload));
     },
   };
+  return bridge;
 }
 
 function asBridge(mock: MockBridge): AppBridge {
@@ -120,6 +130,27 @@ describe("AppRenderer", () => {
     expect(factory).toHaveBeenCalledTimes(1);
     expect(factory.mock.calls[0]?.[0]).toBeInstanceOf(HTMLIFrameElement);
     expect(factory.mock.calls[0]?.[1]).toBe(tool);
+  });
+
+  it("recognizes a view that initialized before the bridge factory returned", async () => {
+    const bridge = createMockBridge();
+    bridge._initializedReceived = true;
+    const onAppStatusChange = vi.fn();
+    renderWithMantine(
+      <AppRenderer
+        sandboxPath="/sandbox.html"
+        tool={tool}
+        bridgeFactory={() => asBridge(bridge)}
+        onAppStatusChange={onAppStatusChange}
+      />,
+    );
+
+    await flushAsync();
+
+    expect(onAppStatusChange).toHaveBeenCalledWith("loading");
+    expect(onAppStatusChange).toHaveBeenCalledWith("ready");
+    bridge.emit("initialized");
+    expect(onAppStatusChange).toHaveBeenCalledTimes(2);
   });
 
   it("forwards sendToolInput through the bridge once initialized", async () => {

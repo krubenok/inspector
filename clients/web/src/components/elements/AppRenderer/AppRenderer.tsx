@@ -126,7 +126,10 @@ async function disposeBridge(bridge: AppBridge): Promise<void> {
     /* swallow — closing transport below is the load-bearing step */
   }
   try {
-    await bridge.close();
+    // AppBridge inherits close() at runtime, but ext-apps@1.7.4 omits it from
+    // the public declaration. Keep the cast at this compatibility boundary.
+    const closable = bridge as AppBridge & { close(): Promise<void> };
+    await closable.close();
   } catch {
     /* swallow — already disposing */
   }
@@ -325,10 +328,8 @@ export function AppRenderer({
           return;
         }
         bridgeRef.current = bridge;
-        // Registered before the inner app can finish loading (which only
-        // happens after the sandbox-resource-ready round-trip the factory
-        // drives), so the view's `initialized` signal is never missed.
-        bridge.addEventListener("initialized", () => {
+        const markInitialized = () => {
+          if (initializedRef.current) return;
           initializedRef.current = true;
           onAppStatusChangeRef.current?.("ready");
           // The factory already seeded theme/styles/displayMode into the
@@ -344,7 +345,15 @@ export function AppRenderer({
             void bridge.sendHostContextChange({ containerDimensions });
           }
           flushPending();
-        });
+        };
+        // Registered before the inner app can finish loading (which only
+        // happens after the sandbox-resource-ready round-trip the factory
+        // drives). The capability check also covers a custom/test factory whose
+        // bridge completed initialization before its promise resolved.
+        bridge.addEventListener("initialized", markInitialized);
+        if (bridge.getAppCapabilities?.() !== undefined) {
+          markInitialized();
+        }
         // Forward the view's content-size reports (ui/notifications/size-changed)
         // so the host can resize the iframe container to fit the rendered widget.
         bridge.addEventListener("sizechange", (size) => {

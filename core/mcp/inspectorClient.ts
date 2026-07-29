@@ -1,4 +1,11 @@
 import { Client } from "@modelcontextprotocol/client";
+import {
+  AppElicitationCancelledError,
+  getElicitationUiResourceUri,
+  supportsAppElicitation,
+  withAppElicitationClientCapabilities,
+  type AppElicitationBridgeSession,
+} from "./appElicitation.js";
 import type {
   MCPServerConfig,
   StderrLogEntry,
@@ -76,6 +83,7 @@ import type {
   CreateMessageResult,
   CreateTaskResult,
   ElicitRequest,
+  ElicitRequestFormParams,
   ElicitResult,
   ElicitRequestURLParams,
   CallToolResult,
@@ -105,6 +113,7 @@ import type {
   StandardSchemaV1,
   McpSubscription,
   SubscriptionFilter,
+  JsonSchemaType,
 } from "@modelcontextprotocol/client";
 import { ProtocolError, ProtocolErrorCode } from "@modelcontextprotocol/client";
 import {
@@ -156,6 +165,7 @@ import {
   ListResourcesResultSchema,
   ListResourceTemplatesResultSchema,
   ListPromptsResultSchema,
+  ElicitResultSchema,
 } from "@modelcontextprotocol/core";
 import type { ClientResult } from "@modelcontextprotocol/client";
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/client/validators/ajv";
@@ -173,6 +183,7 @@ import {
 } from "./inspectorClientEventTarget.js";
 import { SamplingCreateMessage } from "./samplingCreateMessage.js";
 import { ElicitationCreateMessage } from "./elicitationCreateMessage.js";
+import { createAppRendererClientProxy } from "./appRendererClient.js";
 import {
   getUrlElicitationsFromError,
   UrlElicitationLoopError,
@@ -288,24 +299,6 @@ async function closeSubscriptionBestEffort(
   } catch {
     // Best-effort: there is nothing to do about a stream that won't close.
   }
-}
-
-/**
- * Extract the method literal from an MCP notification Zod schema (e.g.
- * `ToolListChangedNotificationSchema`), or `undefined` if the shape isn't
- * recognized. Used by the App-renderer client proxy to translate the SDK-v1
- * schema-first `setNotificationHandler` API — which `@modelcontextprotocol/ext-apps`
- * still uses — into SDK v2's method-string form. Reads the `method` literal off
- * the notification schema's `shape` (the shape both the v1 SDK and v2 core
- * schemas expose).
- */
-function notificationMethodFromSchema(schema: unknown): string | undefined {
-  if (schema !== null && typeof schema === "object") {
-    const literal = (schema as { shape?: { method?: { value?: unknown } } })
-      .shape?.method?.value;
-    if (typeof literal === "string") return literal;
-  }
-  return undefined;
 }
 
 /**
@@ -522,6 +515,7 @@ export class InspectorClient extends InspectorClientEventTarget {
   // Per-extension advertise overrides (#1738); undefined key falls back to the
   // registry default in ADVERTISABLE_EXTENSIONS.
   private readonly advertisedExtensions?: Record<string, boolean>;
+  private readonly appElicitation?: InspectorClientOptions["appElicitation"];
   private receiverTaskTtlMs: number | (() => number);
   private receiverTaskRecords: Map<string, ReceiverTaskRecord> = new Map();
   // OAuth support (config owned by oauthManager; client delegates and uses !!oauthManager for "is OAuth configured")
@@ -576,6 +570,7 @@ export class InspectorClient extends InspectorClientEventTarget {
     this.elicit = options.elicit ?? true;
     this.receiverTasks = options.receiverTasks ?? false;
     this.advertisedExtensions = options.advertisedExtensions;
+    this.appElicitation = options.appElicitation;
     this.receiverTaskTtlMs = options.receiverTaskTtlMs ?? 60_000;
     this.progress = options.progress ?? true;
     this.resetTimeoutOnProgress = options.resetTimeoutOnProgress ?? true;
@@ -666,7 +661,7 @@ export class InspectorClient extends InspectorClientEventTarget {
       // at construction time, so gating here is impossible anyway.
       inputRequired: { autoFulfill: false },
     };
-    const capabilities: ClientCapabilities = {};
+    let capabilities: ClientCapabilities = {};
     if (this.sample) {
       capabilities.sampling = {};
     }
@@ -736,8 +731,13 @@ export class InspectorClient extends InspectorClientEventTarget {
         ...advertisedExtensions,
       };
     }
+    if (this.appElicitation && capabilities.elicitation?.form) {
+      capabilities = withAppElicitationClientCapabilities(capabilities);
+    }
     clientOptions.capabilities = capabilities;
-    this.clientCapabilities = capabilities;
+    // Keep an independent effective-capability snapshot for legacy initialize,
+    // UI display, and modern 2026-07-28 per-request envelopes.
+    this.clientCapabilities = structuredClone(capabilities);
     // Read off the built capability object rather than re-deriving from
     // `options.roots`: the gate and the advertisement must agree, and two
     // independent derivations of the same fact can drift (a `readonly` field is
@@ -1316,36 +1316,33 @@ export class InspectorClient extends InspectorClientEventTarget {
             initialStatus: "input_required",
             statusMessage: "Awaiting user input",
           });
-          void (async () => {
-            const elicitationRequest = new ElicitationCreateMessage(
-              request,
-              (result) => {
-                record.resolvePayload(result);
-                const now = new Date().toISOString();
-                const updated: Task = {
-                  ...record.task,
-                  status: "completed",
-                  lastUpdatedAt: now,
-                };
-                record.task = updated;
-                this.upsertReceiverTask(updated);
-              },
-              (id) => this.removePendingElicitation(id),
-              (error) => {
-                record.rejectPayload(error);
-                const now = new Date().toISOString();
-                const updated: Task = {
-                  ...record.task,
-                  status: "failed",
-                  lastUpdatedAt: now,
-                  statusMessage: error.message,
-                };
-                record.task = updated;
-                this.upsertReceiverTask(updated);
-              },
-            );
-            this.addPendingElicitation(elicitationRequest);
-          })();
+          void this.handleElicitationRequest(request, "server-request").then(
+            (result) => {
+              record.resolvePayload(result);
+              const now = new Date().toISOString();
+              const updated: Task = {
+                ...record.task,
+                status: "completed",
+                lastUpdatedAt: now,
+              };
+              record.task = updated;
+              this.upsertReceiverTask(updated);
+            },
+            (error: unknown) => {
+              const reason =
+                error instanceof Error ? error : new Error(String(error));
+              record.rejectPayload(reason);
+              const now = new Date().toISOString();
+              const updated: Task = {
+                ...record.task,
+                status: "failed",
+                lastUpdatedAt: now,
+                statusMessage: reason.message,
+              };
+              record.task = updated;
+              this.upsertReceiverTask(updated);
+            },
+          );
           // Task-augmented (2025-11-25) response — see the sampling handler
           // above. Reply with a `CreateTaskResult` (`{ task }`), routed around
           // the v2 Client's result validation by
@@ -1357,7 +1354,7 @@ export class InspectorClient extends InspectorClientEventTarget {
           const taskResult: CreateTaskResult = { task: record.task };
           return Promise.resolve(taskResult as unknown as ElicitResult);
         }
-        return this.enqueuePendingElicitation(request, "server-request");
+        return this.handleElicitationRequest(request, "server-request");
       };
       this.client.setRequestHandler("elicitation/create", elicitHandler);
       // Registration, like the `setRequestHandler` above it — and the whole
@@ -2176,35 +2173,7 @@ export class InspectorClient extends InspectorClientEventTarget {
     if (!this.client || this.status !== "connected") return null;
     if (this.appRendererClientProxy !== null)
       return this.appRendererClientProxy;
-    const target = this.client;
-    this.appRendererClientProxy = new Proxy(this.client, {
-      get(proxyTarget, prop, receiver) {
-        const value = Reflect.get(proxyTarget, prop, receiver);
-        if (prop === "setNotificationHandler" && typeof value === "function") {
-          return (schemaOrMethod: unknown, ...rest: unknown[]) => {
-            // `@modelcontextprotocol/ext-apps` still peers on SDK v1 and
-            // subscribes to list-changed notifications with the v1 schema-first
-            // API `setNotificationHandler(NotificationSchema, handler)`. SDK v2
-            // requires a method STRING as the first argument and throws
-            // "'[object Object]' is not a spec notification method" on a schema —
-            // which broke App rendering during the initial connect handshake.
-            // Translate a schema-first call to the method-string form; native
-            // string-first calls (ours) pass through untouched. Remove when
-            // ext-apps#702 ships a v2 peer.
-            const method =
-              typeof schemaOrMethod === "string"
-                ? schemaOrMethod
-                : (notificationMethodFromSchema(schemaOrMethod) ??
-                  schemaOrMethod);
-            return (value as (...a: unknown[]) => unknown).apply(target, [
-              method,
-              ...rest,
-            ]);
-          };
-        }
-        return value;
-      },
-    }) as AppRendererClient;
+    this.appRendererClientProxy = createAppRendererClientProxy(this.client);
     return this.appRendererClientProxy;
   }
 
@@ -2797,6 +2766,122 @@ export class InspectorClient extends InspectorClientEventTarget {
   }
 
   /**
+   * Route one elicitation through a resource-bound MCP App when SEP-3118
+   * metadata and a web host are available. The unchanged request is used for
+   * both the app call and native fallback.
+   */
+  private async handleElicitationRequest(
+    request: ElicitRequest,
+    origin: PendingRequestOrigin,
+    signal?: AbortSignal,
+  ): Promise<ElicitResult> {
+    const appElicitation = this.appElicitation;
+    const formParams =
+      "requestedSchema" in request.params ? request.params : undefined;
+    if (
+      !appElicitation ||
+      !formParams ||
+      !this.client ||
+      !supportsAppElicitation(this.clientCapabilities, this.capabilities)
+    ) {
+      return this.enqueuePendingElicitation(request, origin, signal);
+    }
+
+    let resourceUri: string | undefined;
+    try {
+      resourceUri = getElicitationUiResourceUri(formParams);
+    } catch (error) {
+      this.reportAppElicitationError(error, request);
+      return this.enqueuePendingElicitation(request, origin, signal);
+    }
+    if (!resourceUri) {
+      return this.enqueuePendingElicitation(request, origin, signal);
+    }
+
+    const appSignal = signal ?? new AbortController().signal;
+    let session: AppElicitationBridgeSession | undefined;
+    try {
+      session = await appElicitation.host.open({
+        client: this.client,
+        request,
+        resourceUri,
+        signal: appSignal,
+      });
+      const elicitation = session.getAppCapabilities()?.elicitation;
+      if (
+        elicitation === null ||
+        typeof elicitation !== "object" ||
+        Array.isArray(elicitation)
+      ) {
+        throw new TypeError(
+          "The bound MCP App did not negotiate appCapabilities.elicitation",
+        );
+      }
+      const result = await session.requestElicitation(formParams, {
+        signal: appSignal,
+      });
+      return this.validateAppElicitationResult(
+        result,
+        formParams.requestedSchema,
+      );
+    } catch (error) {
+      if (appSignal.aborted || error instanceof AppElicitationCancelledError) {
+        throw appSignal.aborted ? appSignal.reason : error;
+      }
+      this.reportAppElicitationError(error, request);
+      return this.enqueuePendingElicitation(request, origin, signal);
+    } finally {
+      try {
+        await session?.close();
+      } catch (error) {
+        this.reportAppElicitationError(error, request);
+      }
+    }
+  }
+
+  /**
+   * Validate the ordinary ElicitResult returned by an MCP App. The protocol
+   * shape is checked first; accepted content is then checked against the exact
+   * requested form schema before it is returned directly on a legacy request
+   * or placed into the matching MRTR `inputResponses` entry.
+   */
+  private validateAppElicitationResult(
+    result: unknown,
+    requestedSchema: ElicitRequestFormParams["requestedSchema"],
+  ): ElicitResult {
+    const parsed = ElicitResultSchema.parse(result);
+    if (parsed.action !== "accept") return parsed;
+
+    this.outputValidator ??= new AjvJsonSchemaValidator();
+    const validate = this.outputValidator.getValidator(
+      requestedSchema as JsonSchemaType,
+    );
+    const validation = validate(parsed.content);
+    if (!validation.valid) {
+      throw new Error(
+        validation.errorMessage ??
+          "MCP App returned content that does not match requestedSchema",
+      );
+    }
+    return parsed;
+  }
+
+  private reportAppElicitationError(
+    error: unknown,
+    request: ElicitRequest,
+  ): void {
+    this.logger.error({ error }, "MCP App elicitation failed");
+    try {
+      this.appElicitation?.onError?.(error, request);
+    } catch (callbackError) {
+      this.logger.error(
+        { error: callbackError },
+        "MCP App elicitation error callback failed",
+      );
+    }
+  }
+
+  /**
    * Fulfil a single embedded input request. `roots/list` is auto-answered from
    * the configured roots (consistent with the legacy `roots/list` handler — no
    * pending UX); `elicitation/create` and `sampling/createMessage` surface
@@ -2813,7 +2898,7 @@ export class InspectorClient extends InspectorClientEventTarget {
       case "roots/list":
         return { roots: this.roots ?? [] };
       case "elicitation/create":
-        return this.enqueuePendingElicitation(request, origin, signal);
+        return this.handleElicitationRequest(request, origin, signal);
       case "sampling/createMessage":
         return this.enqueuePendingSample(request, origin, signal);
       /* v8 ignore next 6 -- defensive: an SDK server rejects an unknown embedded

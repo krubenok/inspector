@@ -80,6 +80,7 @@ export function resolveConfig(config: ConfigFile): ServerConfig {
 
   const serverConfig: ServerConfig = {
     serverInfo,
+    extensions: config.extensions,
     tools: tools.length > 0 ? tools : undefined,
     resources: resources.length > 0 ? resources : undefined,
     resourceTemplates:
