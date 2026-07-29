@@ -8,6 +8,7 @@ import {
   Text,
   TextInput,
 } from "@mantine/core";
+import { useState } from "react";
 import { ClearButton } from "../../elements/ClearButton/ClearButton";
 import type { InspectorFormSchema } from "../../../utils/jsonUtils";
 
@@ -30,7 +31,99 @@ const SchemaJsonInput = JsonInput.withProps({
 });
 
 function serializeJson(value: unknown): string {
-  return JSON.stringify(value, null, 2);
+  return value === undefined ? "" : (JSON.stringify(value, null, 2) ?? "");
+}
+
+interface ComplexJsonFieldProps {
+  label: string;
+  description?: string;
+  required: boolean;
+  disabled: boolean;
+  value: unknown;
+  onChange: (value: unknown) => void;
+}
+
+interface JsonEditorState {
+  draft: string;
+  externalText: string;
+  publishedText: string | null;
+  invalid: boolean;
+}
+
+/**
+ * Keeps the editor's raw text separate from parsed form state. JSON is usually
+ * invalid between keystrokes; publishing that partial text to the parent would
+ * make the controlled field stringify it as a JSON string on the next render.
+ */
+function ComplexJsonField({
+  label,
+  description,
+  required,
+  disabled,
+  value,
+  onChange,
+}: ComplexJsonFieldProps) {
+  const externalText = serializeJson(value);
+  const [editor, setEditor] = useState<JsonEditorState>({
+    draft: externalText,
+    externalText,
+    publishedText: null,
+    invalid: false,
+  });
+
+  if (externalText !== editor.externalText) {
+    if (editor.publishedText === externalText) {
+      setEditor({
+        ...editor,
+        externalText,
+        publishedText: null,
+      });
+    } else {
+      setEditor({
+        draft: externalText,
+        externalText,
+        publishedText: null,
+        invalid: false,
+      });
+    }
+  }
+
+  const handleChange = (nextDraft: string): void => {
+    try {
+      const parsed = JSON.parse(nextDraft);
+      setEditor({
+        ...editor,
+        draft: nextDraft,
+        publishedText: serializeJson(parsed),
+        invalid: false,
+      });
+      onChange(parsed);
+    } catch {
+      // Clear a previously-valid value once, but keep the partial editor text
+      // local so subsequent keystrokes are not escaped or reformatted.
+      const shouldClear = !editor.invalid && value !== undefined;
+      setEditor({
+        ...editor,
+        draft: nextDraft,
+        publishedText: shouldClear ? "" : editor.publishedText,
+        invalid: true,
+      });
+      if (shouldClear) {
+        onChange(undefined);
+      }
+    }
+  };
+
+  return (
+    <SchemaJsonInput
+      label={label}
+      description={description}
+      withAsterisk={required}
+      disabled={disabled}
+      value={editor.draft}
+      onChange={handleChange}
+    />
+  );
 }
 
 /**
@@ -90,6 +183,7 @@ export function SchemaForm({
     const isRequired = requiredFields.includes(fieldName);
     const label = fieldSchema.title ?? fieldName;
     const description = fieldSchema.description;
+    const hasExplicitValue = Object.hasOwn(values, fieldName);
     const rawValue = resolveValue(values[fieldName], fieldSchema);
 
     // string with enum
@@ -251,20 +345,14 @@ export function SchemaForm({
 
     // fallback: JsonInput for complex schemas
     return (
-      <SchemaJsonInput
+      <ComplexJsonField
         key={fieldName}
         label={label}
         description={description}
-        withAsterisk={isRequired}
+        required={isRequired}
         disabled={disabled}
-        value={rawValue !== undefined ? serializeJson(rawValue) : ""}
-        onChange={(val) => {
-          try {
-            handleFieldChange(fieldName, JSON.parse(val));
-          } catch {
-            handleFieldChange(fieldName, val);
-          }
-        }}
+        value={hasExplicitValue ? values[fieldName] : fieldSchema.default}
+        onChange={(value) => handleFieldChange(fieldName, value)}
       />
     );
   }

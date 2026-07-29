@@ -1,7 +1,12 @@
+import { useState } from "react";
 import { describe, it, expect, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import type { InspectorFormSchema } from "../../../utils/jsonUtils";
-import { renderWithMantine, screen } from "../../../test/renderWithMantine";
+import {
+  fireEvent,
+  renderWithMantine,
+  screen,
+} from "../../../test/renderWithMantine";
 import { SchemaForm } from "./SchemaForm";
 
 describe("SchemaForm", () => {
@@ -500,7 +505,7 @@ describe("SchemaForm", () => {
     expect(lastCall.config).toEqual([1, 2]);
   });
 
-  it("falls back to passing raw string to onChange when JSON is invalid in JsonInput", async () => {
+  it("keeps invalid JSON as an editor draft instead of publishing an escaped string", async () => {
     const user = userEvent.setup();
     const onChange = vi.fn();
     const schema: InspectorFormSchema = {
@@ -514,9 +519,88 @@ describe("SchemaForm", () => {
     );
     const jsonInput = screen.getByLabelText(/Config/) as HTMLTextAreaElement;
     await user.type(jsonInput, "x");
-    expect(onChange).toHaveBeenCalled();
-    const lastCall = onChange.mock.calls[onChange.mock.calls.length - 1][0];
-    expect(typeof lastCall.config).toBe("string");
+    expect(jsonInput.value).toBe("x");
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("does not escape or take over an array field during character-by-character editing", () => {
+    const schema: InspectorFormSchema = {
+      type: "object",
+      properties: {
+        messageIds: { type: "array", title: "Message IDs" },
+      },
+    };
+
+    function ControlledForm() {
+      const [values, setValues] = useState<Record<string, unknown>>({});
+      return (
+        <SchemaForm schema={schema} values={values} onChange={setValues} />
+      );
+    }
+
+    renderWithMantine(<ControlledForm />);
+    const jsonInput = screen.getByLabelText(
+      /Message IDs/,
+    ) as HTMLTextAreaElement;
+    let draft = "";
+    for (const character of '["m1","m2"]') {
+      draft += character;
+      fireEvent.change(jsonInput, { target: { value: draft } });
+    }
+
+    expect(jsonInput.value).toBe('["m1","m2"]');
+  });
+
+  it("clears a prior parsed value while replacement JSON is incomplete", async () => {
+    const user = userEvent.setup();
+    const onChange = vi.fn();
+    const schema: InspectorFormSchema = {
+      type: "object",
+      properties: {
+        config: { type: "array", title: "Config" },
+      },
+    };
+    renderWithMantine(
+      <SchemaForm
+        schema={schema}
+        values={{ config: ["old"] }}
+        onChange={onChange}
+      />,
+    );
+    const jsonInput = screen.getByLabelText(/Config/) as HTMLTextAreaElement;
+    await user.clear(jsonInput);
+    fireEvent.change(jsonInput, { target: { value: "[" } });
+
+    expect(jsonInput.value).toBe("[");
+    expect(onChange).toHaveBeenCalledWith({ config: undefined });
+  });
+
+  it("preserves an invalid replacement draft instead of restoring the schema default", () => {
+    const schema: InspectorFormSchema = {
+      type: "object",
+      properties: {
+        config: {
+          type: "array",
+          title: "Config",
+          default: ["default"],
+        },
+      },
+    };
+
+    function ControlledForm() {
+      const [values, setValues] = useState<Record<string, unknown>>({
+        config: ["edited"],
+      });
+      return (
+        <SchemaForm schema={schema} values={values} onChange={setValues} />
+      );
+    }
+
+    renderWithMantine(<ControlledForm />);
+    const jsonInput = screen.getByLabelText(/Config/) as HTMLTextAreaElement;
+    fireEvent.change(jsonInput, { target: { value: "[" } });
+
+    expect(jsonInput.value).toBe("[");
   });
 
   it("uses default values when value is undefined", () => {

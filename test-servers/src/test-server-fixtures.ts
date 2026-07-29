@@ -458,7 +458,13 @@ export function createCollectFormElicitationTool(): ToolDefinition {
 // are already unique per operation.
 let mrtrMintCount = 0;
 
-export function createMrtrTool(): ToolDefinition {
+/** Generic UI resource used by the app-rendered MRTR confirmation fixture. */
+export const MCP_APP_ELICITATION_DEMO_URI =
+  "ui://demo/elicitation-confirm.mcp-app.html";
+
+export function createMrtrTool(
+  options: { appResourceUri?: string } = {},
+): ToolDefinition {
   return {
     name: "mrtr_confirm",
     description:
@@ -491,6 +497,9 @@ export function createMrtrTool(): ToolDefinition {
                 },
                 required: ["confirm"],
               },
+              ...(options.appResourceUri
+                ? { _meta: { ui: { resourceUri: options.appResourceUri } } }
+                : {}),
             }),
           },
           requestState: `mrtr:${action}:${++mrtrMintCount}`,
@@ -503,6 +512,11 @@ export function createMrtrTool(): ToolDefinition {
       );
     },
   };
+}
+
+/** Modern MRTR confirmation tool bound to the generic elicitation App. */
+export function createMrtrAppTool(): ToolDefinition {
+  return createMrtrTool({ appResourceUri: MCP_APP_ELICITATION_DEMO_URI });
 }
 
 /**
@@ -1234,6 +1248,95 @@ const MCP_APP_DEMO_HTML = `<!doctype html>
 </html>`;
 
 /**
+ * Self-contained MCP App for the generic app-rendered elicitation fixture.
+ * Production Apps should use `@modelcontextprotocol/ext-apps`; this raw protocol
+ * fixture intentionally has no external dependencies so it can be copied into
+ * point-in-time SEP experiments and served under the sandbox's default CSP.
+ */
+const MCP_APP_ELICITATION_DEMO_HTML = `<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>MCP App elicitation demo</title>
+    <style>
+      body { margin: 0; font-family: system-ui, sans-serif; padding: 16px; }
+      main { display: grid; gap: 12px; }
+      menu { display: flex; gap: 8px; padding: 0; margin: 0; }
+      button { padding: 8px 12px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h2>Review and respond</h2>
+      <p id="message">Waiting for an elicitation request…</p>
+      <menu>
+        <button data-action="accept">Accept</button>
+        <button data-action="decline">Decline</button>
+        <button data-action="cancel">Cancel</button>
+      </menu>
+    </main>
+    <script type="module">
+      const INIT_ID = 1;
+      let requestId = null;
+      let HOST_ORIGIN = null;
+      const send = (message) =>
+        window.parent.postMessage(
+          { jsonrpc: "2.0", ...message },
+          HOST_ORIGIN ?? "*",
+        );
+      const resize = () =>
+        send({
+          method: "ui/notifications/size-changed",
+          params: {
+            width: document.body.clientWidth,
+            height: document.body.scrollHeight,
+          },
+        });
+      const respond = (action) => {
+        if (requestId === null) return;
+        send({
+          id: requestId,
+          result:
+            action === "accept"
+              ? { action, content: { confirm: true } }
+              : { action },
+        });
+        requestId = null;
+      };
+      document.querySelectorAll("button[data-action]").forEach((button) => {
+        button.addEventListener("click", () => respond(button.dataset.action));
+      });
+      window.addEventListener("message", (event) => {
+        if (HOST_ORIGIN !== null && event.origin !== HOST_ORIGIN) return;
+        const message = event.data;
+        if (!message || message.jsonrpc !== "2.0") return;
+        if (message.id === INIT_ID && message.result) {
+          HOST_ORIGIN = event.origin;
+          send({ method: "ui/notifications/initialized" });
+          resize();
+          return;
+        }
+        if (message.method === "elicitation/create" && message.id !== undefined) {
+          requestId = message.id;
+          document.getElementById("message").textContent =
+            message.params?.message ?? "Confirm this operation?";
+          resize();
+        }
+      });
+      send({
+        id: INIT_ID,
+        method: "ui/initialize",
+        params: {
+          protocolVersion: "2026-01-26",
+          appInfo: { name: "app-elicitation-demo", version: "1.0.0" },
+          appCapabilities: { elicitation: {} },
+        },
+      });
+    </script>
+  </body>
+</html>`;
+
+/**
  * Tool definition for the MCP App demo. Carries `_meta.ui.resourceUri` so
  * clients recognize it as an App tool; the call result echoes the input title
  * so the rendered widget can be visually correlated with the call.
@@ -1274,6 +1377,23 @@ export function createMcpAppDemoResource(): ResourceDefinition {
       ui: {
         csp: { connectDomains: [], resourceDomains: [] },
         permissions: { clipboard: false },
+        prefersBorder: true,
+      },
+    },
+  };
+}
+
+/** UI resource for {@link createMrtrAppTool}. */
+export function createMcpAppElicitationDemoResource(): ResourceDefinition {
+  return {
+    name: "mcp_app_elicitation_demo",
+    uri: MCP_APP_ELICITATION_DEMO_URI,
+    description: "Inline MCP App that answers form elicitations",
+    mimeType: "text/html;profile=mcp-app",
+    text: MCP_APP_ELICITATION_DEMO_HTML,
+    _meta: {
+      ui: {
+        csp: { connectDomains: [], resourceDomains: [] },
         prefersBorder: true,
       },
     },

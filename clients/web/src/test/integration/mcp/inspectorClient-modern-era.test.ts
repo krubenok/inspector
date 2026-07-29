@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import { InspectorClient } from "@inspector/core/mcp/inspectorClient.js";
 import { createTransportNode } from "@inspector/core/mcp/node/transport.js";
 import { ToolCallCancelledError } from "@inspector/core/mcp/toolCallCancelledError.js";
@@ -13,6 +13,9 @@ import {
   createEchoTool,
   createSendNotificationTool,
   createMrtrTool,
+  createMrtrAppTool,
+  createMcpAppElicitationDemoResource,
+  MCP_APP_ELICITATION_DEMO_URI,
   createMrtrMultiRoundTool,
   createMrtrRootsTool,
   createMrtrSamplingTool,
@@ -25,7 +28,9 @@ import type {
   JSONRPCRequest,
 } from "@modelcontextprotocol/client";
 import { LOG_LEVEL_META_KEY } from "@modelcontextprotocol/client";
+import { ReadResourceResultSchema } from "@modelcontextprotocol/core";
 import type { MessageEntry } from "@inspector/core/mcp/types.js";
+import type { InspectorClientOptions } from "@inspector/core/mcp/types.js";
 
 /**
  * Live coverage of the modern (2026-07-28) connection path (#1700). The bundled
@@ -74,12 +79,14 @@ describe("modern-era negotiation (2026-07-28)", () => {
   async function connectWithEra(
     url: string,
     era: "legacy" | "auto" | "modern",
+    appElicitation?: InspectorClientOptions["appElicitation"],
   ): Promise<InspectorClient> {
     const connected = new InspectorClient(
       { type: "streamable-http", url },
       {
         environment: { transport: createTransportNode },
         versionNegotiation: eraToVersionNegotiation(era),
+        ...(appElicitation ? { appElicitation } : {}),
       },
     );
     await connected.connect();
@@ -228,6 +235,134 @@ describe("modern-era negotiation (2026-07-28)", () => {
     ).toBeUndefined();
     expect(retryParams.requestState).toMatch(/^mrtr:deploy:/);
   });
+
+  it.each([
+    {
+      action: "accept" as const,
+      response: { action: "accept" as const, content: { confirm: true } },
+    },
+    { action: "decline" as const, response: { action: "decline" as const } },
+    { action: "cancel" as const, response: { action: "cancel" as const } },
+  ])(
+    "fulfils a resource-bound MCP App elicitation with $action and preserves the MRTR retry",
+    async ({ response }) => {
+      const started = createTestServerHttp({
+        serverInfo: createTestServerInfo(
+          "modern-app-elicitation-test",
+          "1.0.0",
+        ),
+        tools: [createMrtrAppTool()],
+        resources: [createMcpAppElicitationDemoResource()],
+        extensions: {
+          "io.modelcontextprotocol/ui": { elicitation: {} },
+        },
+        modern: {},
+      });
+      await started.start();
+      server = started;
+
+      let loadedResourceText = "";
+      const requestElicitation = vi.fn().mockResolvedValue(response);
+      const close = vi.fn().mockResolvedValue(undefined);
+      const open = vi.fn(
+        async ({
+          client: sourceClient,
+          resourceUri,
+        }: Parameters<
+          NonNullable<InspectorClientOptions["appElicitation"]>["host"]["open"]
+        >[0]) => {
+          const resource = await sourceClient.request(
+            { method: "resources/read", params: { uri: resourceUri } },
+            ReadResourceResultSchema,
+          );
+          loadedResourceText =
+            resource.contents[0] && "text" in resource.contents[0]
+              ? String(resource.contents[0].text)
+              : "";
+          return {
+            getAppCapabilities: () => ({ elicitation: {} }),
+            requestElicitation,
+            close,
+          };
+        },
+      );
+      const connected = await connectWithEra(started.url, "modern", {
+        host: { open },
+      });
+      const toolCallFrames = collectToolCallRequests(connected);
+      const nativePending = vi.fn();
+      connected.addEventListener("newPendingElicitation", nativePending);
+
+      const { tools } = await connected.listTools();
+      const mrtr = tools.find((tool) => tool.name === "mrtr_confirm");
+      const originalArgs = { action: "publish demo" };
+      const result = await connected.callTool(mrtr!, originalArgs);
+
+      expect(result.success).toBe(true);
+      expect(nativePending).not.toHaveBeenCalled();
+      expect(loadedResourceText).toContain("MCP App elicitation demo");
+      expect(open).toHaveBeenCalledWith(
+        expect.objectContaining({
+          resourceUri: MCP_APP_ELICITATION_DEMO_URI,
+          request: {
+            method: "elicitation/create",
+            params: expect.objectContaining({
+              message: "Confirm: publish demo?",
+              requestedSchema: {
+                type: "object",
+                properties: {
+                  confirm: { type: "boolean", title: "Confirm" },
+                },
+                required: ["confirm"],
+              },
+              _meta: {
+                ui: { resourceUri: MCP_APP_ELICITATION_DEMO_URI },
+              },
+            }),
+          },
+        }),
+      );
+      expect(requestElicitation).toHaveBeenCalledWith(
+        expect.objectContaining({
+          _meta: {
+            ui: { resourceUri: MCP_APP_ELICITATION_DEMO_URI },
+          },
+        }),
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      );
+      expect(close).toHaveBeenCalledOnce();
+      expect(toolCallFrames).toHaveLength(2);
+      const [original, retry] = toolCallFrames;
+      const originalParams = original.params as {
+        arguments?: Record<string, unknown>;
+        _meta?: Record<string, unknown>;
+      };
+      const retryParams = retry.params as {
+        arguments?: Record<string, unknown>;
+        inputResponses?: Record<string, unknown>;
+        requestState?: unknown;
+        _meta?: Record<string, unknown>;
+      };
+      expect(originalParams.arguments).toEqual(originalArgs);
+      expect(retryParams.arguments).toEqual(originalArgs);
+      expect(retry.id).not.toBe(original.id);
+      expect(retryParams.requestState).toMatch(/^mrtr:publish demo:/);
+      expect(retryParams.inputResponses?.confirm).toEqual(response);
+      for (const params of [originalParams, retryParams]) {
+        expect(
+          params._meta?.["io.modelcontextprotocol/clientCapabilities"],
+        ).toMatchObject({
+          elicitation: { form: {} },
+          extensions: {
+            "io.modelcontextprotocol/ui": {
+              mimeTypes: ["text/html;profile=mcp-app"],
+              elicitation: {},
+            },
+          },
+        });
+      }
+    },
+  );
 
   it("drives a multi-round MRTR (two embedded elicitations in sequence, then completes)", async () => {
     const started = await startMrtrServer(createMrtrMultiRoundTool());

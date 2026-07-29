@@ -23,6 +23,7 @@ import {
   createListRootsTool,
   createCollectFormElicitationTool,
   createMrtrTool,
+  createMrtrAppTool,
   createMrtrMultiRoundTool,
   createMrtrRootsTool,
   createMrtrSamplingTool,
@@ -52,6 +53,7 @@ import {
   createImmediateReturnTaskTool,
   createMcpAppDemoTool,
   createMcpAppDemoResource,
+  createMcpAppElicitationDemoResource,
   createArchitectureResource,
   createTestCwdResource,
   createTestEnvResource,
@@ -136,6 +138,8 @@ function resolveToolPreset(
       return createCollectFormElicitationTool();
     case "mrtr_confirm":
       return createMrtrTool();
+    case "mrtr_app_confirm":
+      return createMrtrAppTool();
     case "mrtr_two_step":
       return createMrtrMultiRoundTool();
     case "mrtr_roots":
@@ -235,6 +239,8 @@ function resolveResourcePreset(
       return createNumberedResources(Number(get("count")) || 3);
     case "mcp_app_demo_widget":
       return createMcpAppDemoResource();
+    case "mcp_app_elicitation_demo":
+      return createMcpAppElicitationDemoResource();
     default:
       throw new Error(`Unknown resource preset: ${name}`);
   }

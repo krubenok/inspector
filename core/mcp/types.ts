@@ -2,6 +2,7 @@ import type {
   CallToolResult,
   ClientNotification,
   ClientRequest,
+  ElicitRequest,
   GetPromptResult,
   Implementation,
   JSONRPCErrorResponse,
@@ -33,6 +34,7 @@ import type {
   RedirectUrlProvider,
 } from "../auth/providers.js";
 import type { OAuthStorage } from "../auth/storage.js";
+import type { AppElicitationHost } from "./appElicitation.js";
 
 // Stdio transport config
 export interface StdioServerConfig {
@@ -930,6 +932,17 @@ export interface InspectorClientOptions {
         form?: boolean;
         url?: boolean;
       };
+
+  /**
+   * Optional SEP-3118 MCP Apps renderer. When present, app-bound form
+   * elicitations are offered to this host first and fall back to the ordinary
+   * native elicitation queue on any app load, negotiation, bridge, or
+   * validation failure.
+   */
+  appElicitation?: {
+    host: AppElicitationHost;
+    onError?: (error: unknown, request: ElicitRequest) => void;
+  };
 
   /**
    * Initial roots to configure. If provided (even if empty array), the client will

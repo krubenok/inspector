@@ -87,6 +87,29 @@ The Apps screen exposes a small, stable set of `data-testid` / `data-*` attribut
 
 The renderer lifecycle itself is `AppRendererStatus` (`loading` | `ready` | `error`) reported via `AppRenderer`'s `onAppStatusChange`; the screen maps it to `data-app-status`. Resource-read failures (malformed/404 UI resource) are surfaced as a toast via the bridge factory's `onResourceError`; because the app never reaches `ready` in that case, a driver times out on `data-app-status` and reads the toast.
 
+## MCP Apps-rendered elicitations
+
+Form elicitations carrying `_meta.ui.resourceUri: "ui://..."` are routed through
+the same Apps sandbox and bridge stack as the Apps screen. The
+`WebAppElicitationHost` queue binds each iframe session to the originating SDK
+client, complete `elicitation/create` request, and resource URI; the app receives
+that unchanged request over the bridge. The resulting standard elicitation
+response is schema-validated before the Inspector retries MRTR or answers a
+legacy request. Resource loading, initialization, capability negotiation,
+bridge, or result-validation failures close the app session and surface the
+unchanged complete request in the native elicitation modal.
+
+This reference branch uses the first-class APIs from
+[ext-apps#733](https://github.com/modelcontextprotocol/ext-apps/pull/733).
+Inspector advertises the nested `io.modelcontextprotocol/ui.elicitation`
+capability only when the web sandbox host is available, verifies the matching
+server capability, and calls `AppBridge.requestElicitation` on the bridge bound
+to the originating request. CLI and TUI clients do not advertise app-rendered
+elicitation support.
+
+The active modal exposes `data-app-elicitation-status="loading|ready|error"` on
+its content stack for browser automation.
+
 ## Deep-link auto-connect
 
 A driver (launcher, CLI `--print-handoff`, CI review harness) can reach a **connected** inspector with a single navigate by encoding the target in the URL query string. Parsing + security gating live in `src/utils/deepLink.ts` (`parseDeepLink`), and a returned `DeepLink` is proof the link passed validation.

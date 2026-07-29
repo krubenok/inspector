@@ -41,6 +41,8 @@ export interface ConfigFile {
     name: string;
     version: string;
   };
+  /** Extension capabilities advertised by this fixture server. */
+  extensions?: Record<string, object>;
   tools?: Array<PresetRef | PresetRef[]>;
   resources?: PresetRef[];
   resourceTemplates?: PresetRef[];
