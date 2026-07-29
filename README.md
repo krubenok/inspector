@@ -60,7 +60,7 @@ npm install     # root install; postinstall cascades into every client
 ```
 
 This reference branch pins `@modelcontextprotocol/ext-apps` to commit
-`aa6cbbe` from
+`89ab2bc` from
 [ext-apps#733](https://github.com/modelcontextprotocol/ext-apps/pull/733).
 No private package or registry credentials are required. Replace the GitHub
 dependency with the first published ext-apps release that includes that PR.
@@ -223,8 +223,10 @@ Interop is defined by the wire shapes, not by which package produced them:
 | App-elicitation bridge missing either first-class App or host `elicitation` capability | Initialization or negotiation fails and the unchanged native form remains the fallback. |
 
 Resource selection, request forwarding, bridge negotiation, result validation,
-and fallback use only the standard elicitation request/result and the existing
-MCP Apps extension.
+and fallback use only the standard elicitation request/result, the
+`2026-07-28` MRTR retry fields, and the existing MCP Apps extension. The Apps
+bridge still negotiates its own `2026-01-26` protocol version; that value is
+independent of the core MCP protocol revision.
 
 #### Network tab — standardized headers and error taxonomy
 

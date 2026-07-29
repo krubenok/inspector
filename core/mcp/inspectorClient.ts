@@ -735,8 +735,8 @@ export class InspectorClient extends InspectorClientEventTarget {
       capabilities = withAppElicitationClientCapabilities(capabilities);
     }
     clientOptions.capabilities = capabilities;
-    // Keep an independent initialize-time snapshot for UI display and modern
-    // per-request envelopes.
+    // Keep an independent effective-capability snapshot for legacy initialize,
+    // UI display, and modern 2026-07-28 per-request envelopes.
     this.clientCapabilities = structuredClone(capabilities);
     // Read off the built capability object rather than re-deriving from
     // `options.roots`: the gate and the advertisement must agree, and two
@@ -2842,7 +2842,8 @@ export class InspectorClient extends InspectorClientEventTarget {
   /**
    * Validate the ordinary ElicitResult returned by an MCP App. The protocol
    * shape is checked first; accepted content is then checked against the exact
-   * requested form schema before it is returned to the originating server.
+   * requested form schema before it is returned directly on a legacy request
+   * or placed into the matching MRTR `inputResponses` entry.
    */
   private validateAppElicitationResult(
     result: unknown,
